@@ -1,0 +1,5 @@
+customtkinter==6.0.0
+numpy==2.5.5
+pillow==13.0.0
+pyinstaller==6.22.3
+SoundCard==0.4.6
