@@ -22,7 +22,11 @@ import soundcard as sc
 warnings.filterwarnings("ignore")
 
 APP_NAME = "SoundShare"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+PUBLISHER = "GT Gowtham"
+HOMEPAGE = "https://github.com/GT-gowtham/SoundShare"
+# Running from the Microsoft Store (MSIX) package?
+PACKAGED = "\\WindowsApps\\" in (sys.executable or "")
 RATE = 48000
 BLOCK = 480  # 10 ms
 CFG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
@@ -536,9 +540,27 @@ class App(ctk.CTk):
         option("Start sharing when the app opens",
                "Your chosen headphones get sound right away.",
                self.cfg.get("auto_start", True), self._set_autostart_share)
-        option("Open SoundShare when Windows starts",
-               "Adds SoundShare to your Startup folder.",
-               os.path.exists(self._startup_lnk()), self._set_run_at_login)
+        if not PACKAGED:  # Store apps manage startup through Windows Settings → Apps → Startup
+            option("Open SoundShare when Windows starts",
+                   "Adds SoundShare to your Startup folder.",
+                   os.path.exists(self._startup_lnk()), self._set_run_at_login)
+
+        about = ctk.CTkFrame(page, fg_color=CARD, corner_radius=16, border_width=1, border_color=BORDER)
+        about.pack(fill="x", padx=28, pady=(18, 6))
+        row = ctk.CTkFrame(about, fg_color="transparent")
+        row.pack(fill="x", padx=20, pady=16)
+        ctk.CTkLabel(row, text="", image=icon("headphones", "#ffffff", 22), width=44, height=44,
+                     corner_radius=12, fg_color=ACCENT).pack(side="left")
+        txt = ctk.CTkFrame(row, fg_color="transparent")
+        txt.pack(side="left", padx=14)
+        ctk.CTkLabel(txt, text=f"{APP_NAME}  {VERSION}", font=("Segoe UI Semibold", 14),
+                     text_color=TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(txt, text=f"Published by {PUBLISHER}", font=("Segoe UI", 11),
+                     text_color=MUTED, anchor="w").pack(fill="x")
+        ctk.CTkButton(row, text=" Website", image=icon("help", TEXT, 14), compound="left",
+                      height=34, corner_radius=17, font=("Segoe UI Semibold", 12),
+                      fg_color=ICON_BG, hover_color=TRACK, text_color=TEXT,
+                      command=lambda: os.startfile(HOMEPAGE)).pack(side="right")
 
         tips = ctk.CTkFrame(page, fg_color=CARD, corner_radius=16, border_width=1, border_color=BORDER)
         tips.pack(fill="x", padx=28, pady=(18, 6))
@@ -705,5 +727,25 @@ class App(ctk.CTk):
         self.destroy()
 
 
+def already_running():
+    """Single instance: if SoundShare is open, bring it to the front and exit."""
+    import ctypes
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    k32.CreateMutexW(None, False, "Local\\SoundShare.SingleInstance")
+    if k32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    hwnd = u32.FindWindowW(None, APP_NAME)
+    if hwnd:
+        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        u32.SetForegroundWindow(hwnd)
+    return True
+
+
 if __name__ == "__main__":
-    App().mainloop()
+    if not already_running():
+        try:  # own taskbar identity, so Windows groups and pins it as SoundShare
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GTGowtham.SoundShare")
+        except Exception:
+            pass
+        App().mainloop()
