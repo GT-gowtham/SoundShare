@@ -3,7 +3,7 @@
 #   dist\SoundShare-Setup-<ver>.exe     one-file installer with uninstaller (Inno Setup)
 #   dist\SoundShare-<ver>.msix          Microsoft Store package (upload to Partner Center)
 # Usage:  .\build.ps1            (first run: creates .venv and installs requirements)
-param([string]$Version = "1.1.0")
+param([string]$Version = "1.2.0")
 # Native tools write progress to stderr; failures are caught via $LASTEXITCODE below.
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
@@ -24,7 +24,8 @@ $ico = Join-Path $PSScriptRoot "soundshare.ico"
 & .\.venv\Scripts\pyinstaller.exe --noconfirm --clean --log-level WARN --windowed --onedir `
     --name SoundShare --icon $ico --add-data "$ico;." `
     --version-file (Join-Path $PSScriptRoot "packaging\version_info.txt") `
-    --collect-data customtkinter --collect-data soundcard `
+    --collect-data customtkinter --collect-data soundcard --collect-submodules pycaw `
+    --hidden-import comtypes.stream --hidden-import winaudio `
     --workpath $work --specpath $work --distpath $dist soundshare.py
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 

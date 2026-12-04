@@ -1,8 +1,9 @@
 """SoundShare - play your PC's sound on several Bluetooth headphones at once.
 
 Everything Windows plays on its default output is captured (WASAPI loopback)
-and copied live to every output you switch on, each with its own volume and
-delay.
+and copied live to every output you switch on, each with its own delay.
+Volume, mute and left/right ear are the devices' real Windows settings, and
+App Routing sends single apps (Spotify, Chrome, ...) to a chosen device.
 """
 import json
 import math
@@ -15,14 +16,18 @@ import threading
 import time
 import warnings
 
-import customtkinter as ctk
-import numpy as np
-import soundcard as sc
+sys.coinit_flags = 0  # one COM apartment (MTA) for SoundCard and comtypes alike
+
+import customtkinter as ctk  # noqa: E402
+import numpy as np  # noqa: E402
+import soundcard as sc  # noqa: E402
+
+import winaudio  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
 APP_NAME = "SoundShare"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PUBLISHER = "GT Gowtham"
 HOMEPAGE = "https://github.com/GT-gowtham/SoundShare"
 # Running from the Microsoft Store (MSIX) package?
@@ -50,12 +55,12 @@ TRACK = "#262f55"
 
 ICON_FONT = "Segoe Fluent Icons"
 GLYPH = {
-    "home": "", "settings": "", "headphones": "",
-    "speaker": "", "monitor": "", "volume": "",
-    "clock": "", "play": "", "refresh": "",
-    "check": "", "reset": "", "help": "", "sound": "",
+    "home": "\uE80F", "settings": "\uE713", "headphones": "\uE7F6",
+    "speaker": "\uE7F5", "monitor": "\uE7F4", "volume": "\uE767",
+    "clock": "\uE823", "play": "\uE768", "refresh": "\uE72C",
+    "check": "\uE73E", "reset": "\uE777", "help": "\uE897", "sound": "\uE995",
+    "routing": "\uE8AB", "mute": "\uE74F", "app": "\uE737",
 }
-
 
 _ICON_CACHE = {}
 
@@ -110,12 +115,16 @@ def save_cfg(cfg):
 
 # ---- audio engine --------------------------------------------------------
 class Output:
-    """Plays copied audio on one device, with its own volume and delay."""
+    """Plays copied audio on one device with its own delay.
 
-    def __init__(self, speaker, level, delay_ms):
+    Loudness is the device's real Windows volume (winaudio.DeviceVolume), so the copy
+    is played at full level here and the slider in the app moves the Windows volume.
+    """
+
+    def __init__(self, speaker, delay_ms, ear="Both"):
         self.speaker = speaker
-        self.level = level / 100.0
         self.delay_ms = delay_ms
+        self.ear = ear  # 'Both', 'L' or 'R': done in this mix, so it works on Bluetooth buds too
         self.q = queue.Queue(maxsize=400)
         self.running = True
         self.error = None
@@ -133,6 +142,13 @@ class Output:
 
     def stop(self):
         self.running = False
+
+    def _ears(self, block):
+        if self.ear == "Both":
+            return block
+        out = np.zeros_like(block)
+        out[:, 0 if self.ear == "L" else 1] = block.mean(axis=1)  # whole song in one ear
+        return out
 
     def _run(self):
         zeros = np.zeros((BLOCK, 2), np.float32)
@@ -156,7 +172,7 @@ class Output:
                             block = self.q.get(timeout=0.1)
                         except queue.Empty:
                             continue
-                        player.play(block * self.level)
+                        player.play(self._ears(block))
             except Exception as e:  # device went away; retry quietly
                 self.error = str(e)
                 time.sleep(2)
@@ -188,22 +204,22 @@ class Engine:
     def restart_capture(self):
         self._restart = True
 
-    def set_output(self, speaker, on, level=100, delay=0):
+    def set_output(self, speaker, on, delay=0, ear="Both"):
         if on and self.running and speaker.id != self.source_id:
             if speaker.id not in self.outputs:
-                self.outputs[speaker.id] = Output(speaker, level, delay)
+                self.outputs[speaker.id] = Output(speaker, delay, ear)
         else:
             o = self.outputs.pop(speaker.id, None)
             if o:
                 o.stop()
 
-    def tune(self, dev_id, level=None, delay=None):
+    def tune(self, dev_id, delay=None, ear=None):
         o = self.outputs.get(dev_id)
         if o:
-            if level is not None:
-                o.level = level / 100.0
             if delay is not None:
                 o.delay_ms = delay
+            if ear is not None:
+                o.ear = ear
 
     def _capture(self):
         while self.running:
@@ -326,27 +342,30 @@ class Hero(ctk.CTkFrame):
 
 
 class DeviceCard(ctk.CTkFrame):
+    """One output device. Volume, mute and ears are the device's real Windows settings;
+    devices other than the Windows output also get a sharing switch and a delay."""
+
+    EARS = {"Left": "L", "Both": "Both", "Right": "R"}
+
     def __init__(self, master, app, speaker, is_source):
         super().__init__(master, fg_color=CARD, corner_radius=18, border_width=1, border_color=BORDER)
         self.app, self.speaker, self.is_source = app, speaker, is_source
+        self.vol = app.device_volume(speaker.id)
+        self._touched = 0.0
         st = app.device_state(speaker.name)
 
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=18, pady=(18, 10))
+        top.pack(fill="x", padx=18, pady=(18, 6))
         ib = ctk.CTkFrame(top, width=46, height=46, corner_radius=12, fg_color=ICON_BG)
         ib.pack(side="left")
         ib.pack_propagate(False)
-        ctk.CTkLabel(ib, text=GLYPH[kind_of(speaker.name)], font=(ICON_FONT, 20),
-                     text_color=TEXT).pack(expand=True)
-        dot = ctk.CTkFrame(top, width=10, height=10, corner_radius=5, fg_color=GREEN,
-                           border_width=2, border_color=CARD)
-        dot.place(x=38, y=-1)
+        ctk.CTkLabel(ib, text="", image=icon(kind_of(speaker.name), TEXT, 22)).pack(expand=True)
+        ctk.CTkFrame(top, width=10, height=10, corner_radius=5, fg_color=GREEN,
+                     border_width=2, border_color=CARD).place(x=38, y=-1)
 
         info = ctk.CTkFrame(top, fg_color="transparent")
         info.pack(side="left", padx=12, fill="x", expand=True)
-        name = speaker.name
-        if len(name) > 30:
-            name = name[:29] + "…"
+        name = speaker.name if len(speaker.name) <= 30 else speaker.name[:29] + "…"
         ctk.CTkLabel(info, text=name, font=("Segoe UI Semibold", 14), text_color=TEXT,
                      anchor="w").pack(fill="x")
         ctk.CTkLabel(info, text="Windows output · plays directly" if is_source else "Connected",
@@ -354,75 +373,257 @@ class DeviceCard(ctk.CTkFrame):
                      anchor="w").pack(fill="x")
 
         if is_source:
-            badge = ctk.CTkLabel(top, text=GLYPH["check"], width=30, height=30, corner_radius=15,
-                                 fg_color="#232b55", text_color=ACCENT, font=(ICON_FONT, 13))
-            badge.pack(side="right")
-            body = ctk.CTkFrame(self, fg_color="transparent")
-            body.pack(fill="both", expand=True, padx=18, pady=(4, 18))
-            ctk.CTkLabel(body, justify="left", anchor="w", wraplength=260, text_color=MUTED,
-                         font=("Segoe UI", 11),
-                         text="Everything you play goes here first. SoundShare copies it to "
-                              "the outputs you switch on.").pack(fill="x", pady=(6, 12))
-            ctk.CTkButton(body, text="Change Windows output", height=32, corner_radius=10,
+            ctk.CTkLabel(top, text="", image=icon("check", ACCENT, 14), width=30, height=30,
+                         corner_radius=15, fg_color="#232b55").pack(side="right")
+        else:
+            self.switch = ctk.CTkSwitch(top, text="", width=46, switch_width=44, switch_height=24,
+                                        progress_color=ACCENT, fg_color=TRACK, button_color="#ffffff",
+                                        button_hover_color="#f1f0ff", command=self.on_toggle)
+            self.switch.pack(side="right")
+            if st["enabled"]:
+                self.switch.select()
+
+        # Copies get ears in SoundShare's own mix. The Windows output can only use the
+        # Windows balance, which Bluetooth buds with hardware volume don't support.
+        self.soft_ears = not is_source
+        self.ear_btn = None
+        if self.vol:
+            self._volume_row()
+        if self.soft_ears or (self.vol and self.vol.supports_balance()):
+            self._ear_row()
+            if self.soft_ears:
+                self.ear_btn.set({v_: k for k, v_ in self.EARS.items()}.get(st["ear"], "Both"))
+        elif is_source:
+            ctk.CTkLabel(self, text="Left / Right ears: available on the buds SoundShare shares to",
+                         font=("Segoe UI", 10), text_color=MUTED, anchor="w").pack(fill="x", padx=20,
+                                                                                  pady=(10, 0))
+        if not is_source:
+            self._delay_row(st["delay"])
+        else:
+            ctk.CTkButton(self, text="Change Windows output", height=32, corner_radius=10,
                           fg_color=ICON_BG, hover_color=TRACK, text_color=TEXT,
                           font=("Segoe UI Semibold", 11),
-                          command=lambda: os.startfile("ms-settings:sound")).pack(anchor="w")
-            return
+                          command=lambda: os.startfile("ms-settings:sound")).pack(anchor="w", padx=20,
+                                                                                  pady=(12, 0))
+        ctk.CTkFrame(self, height=14, fg_color="transparent").pack()
+        self.sync()
 
-        self.switch = ctk.CTkSwitch(top, text="", width=46, switch_width=44, switch_height=24,
-                                    progress_color=ACCENT, fg_color=TRACK, button_color="#ffffff",
-                                    button_hover_color="#f1f0ff", command=self.on_toggle)
-        self.switch.pack(side="right")
-        if st["enabled"]:
-            self.switch.select()
-
-        self.level_val = self._slider_row("OUTPUT LEVEL", GLYPH["volume"], 0, 100, st["level"],
-                                          lambda v: f"{int(v)}%", self.on_level)
-        self.delay_val = self._slider_row("LATENCY OFFSET", GLYPH["clock"], 0, 400, st["delay"],
-                                          lambda v: f"+{int(v)} ms", self.on_delay, reset=True)
-        ctk.CTkFrame(self, height=8, fg_color="transparent").pack()
-
-    def _slider_row(self, title, glyph, lo, hi, value, fmt, cb, reset=False):
+    # -- rows --
+    def _head(self, title):
         head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=20, pady=(10, 0))
+        head.pack(fill="x", padx=20, pady=(12, 0))
         ctk.CTkLabel(head, text=title, font=("Segoe UI Semibold", 10), text_color=MUTED).pack(side="left")
-        val = ctk.CTkLabel(head, text=fmt(value), font=("Segoe UI Semibold", 11), text_color=TEXT)
-        val.pack(side="right")
+        return head
+
+    def _slider(self, lo, hi, value, cmd, glyph_btn):
         row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(2, 4))
-        ctk.CTkLabel(row, text=glyph, font=(ICON_FONT, 13), text_color=MUTED, width=22).pack(side="left")
-        slider = ctk.CTkSlider(row, from_=lo, to=hi, number_of_steps=hi - lo, height=16,
-                               progress_color="#e9e7ff", fg_color=TRACK, button_color="#ffffff",
-                               button_hover_color=ACCENT_HOVER)
-        slider.set(value)
-        slider.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        row.pack(fill="x", padx=16, pady=(2, 2))
+        glyph_btn(row)
+        s = ctk.CTkSlider(row, from_=lo, to=hi, number_of_steps=hi - lo, height=16,
+                          progress_color="#e9e7ff", fg_color=TRACK, button_color="#ffffff",
+                          button_hover_color=ACCENT_HOVER, command=cmd)
+        s.set(value)
+        s.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        return s
 
-        def changed(v):
-            val.configure(text=fmt(v))
-            cb(int(v))
-        slider.configure(command=changed)
-        if reset:
-            ctk.CTkButton(head, text="", image=icon("reset", MUTED, 12), width=22, height=20,
-                          fg_color="transparent", hover_color=TRACK,
-                          command=lambda: (slider.set(0), changed(0))).pack(side="left", padx=6)
-        return val
+    def _volume_row(self):
+        head = self._head("VOLUME")
+        self.vol_val = ctk.CTkLabel(head, text="", font=("Segoe UI Semibold", 11), text_color=TEXT)
+        self.vol_val.pack(side="right")
 
+        def mute_btn(row):
+            self.mute_btn = ctk.CTkButton(row, text="", image=icon("volume", MUTED, 14), width=26,
+                                          height=24, fg_color="transparent", hover_color=TRACK,
+                                          command=self.on_mute)
+            self.mute_btn.pack(side="left")
+        self.vol_slider = self._slider(0, 100, self.vol.get(), self.on_volume, mute_btn)
+
+    def _ear_row(self):
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x", padx=20, pady=(10, 0))
+        ctk.CTkLabel(row, text="EARS", font=("Segoe UI Semibold", 10), text_color=MUTED).pack(side="left")
+        self.ear_btn = ctk.CTkSegmentedButton(
+            row, values=list(self.EARS), command=self.on_ear, height=28, corner_radius=8,
+            font=("Segoe UI Semibold", 11), fg_color=ICON_BG, selected_color=ACCENT,
+            selected_hover_color=ACCENT_HOVER, unselected_color=ICON_BG,
+            unselected_hover_color=TRACK, text_color=TEXT)
+        self.ear_btn.pack(side="right")
+
+    def _delay_row(self, delay):
+        head = self._head("LATENCY OFFSET")
+        self.delay_val = ctk.CTkLabel(head, text=f"+{delay} ms", font=("Segoe UI Semibold", 11),
+                                      text_color=TEXT)
+        self.delay_val.pack(side="right")
+        ctk.CTkButton(head, text="", image=icon("reset", MUTED, 12), width=22, height=20,
+                      fg_color="transparent", hover_color=TRACK,
+                      command=lambda: (self.delay_slider.set(0), self.on_delay(0))).pack(side="left", padx=6)
+
+        def clock(row):
+            ctk.CTkLabel(row, text="", image=icon("clock", MUTED, 14), width=26).pack(side="left")
+        self.delay_slider = self._slider(0, 400, delay, self.on_delay, clock)
+
+    # -- live sync with Windows (headphone buttons, taskbar, other apps) --
+    def sync(self):
+        if not self.vol:
+            return
+        try:
+            v, muted = self.vol.get(), self.vol.muted()
+            ear = "Both" if self.soft_ears else self.vol.ear()
+        except Exception:
+            return
+        if time.time() - self._touched > 1.5:
+            self.vol_slider.set(v)
+        self.vol_val.configure(text="Muted" if muted else f"{v}%",
+                               text_color=MUTED if muted else TEXT)
+        self.mute_btn.configure(image=icon("mute" if muted else "volume", "#f87171" if muted else MUTED, 14))
+        if self.ear_btn and not self.soft_ears:
+            label = {v_: k for k, v_ in self.EARS.items()}[ear]
+            if self.ear_btn.get() != label:
+                self.ear_btn.set(label)
+
+    # -- actions --
     def on_toggle(self):
         on = bool(self.switch.get())
         st = self.app.device_state(self.speaker.name)
         st["enabled"] = on
-        self.app.engine.set_output(self.speaker, on, st["level"], st["delay"])
+        self.app.engine.set_output(self.speaker, on, st["delay"], st["ear"])
         self.app.save()
 
-    def on_level(self, v):
-        self.app.device_state(self.speaker.name)["level"] = v
-        self.app.engine.tune(self.speaker.id, level=v)
-        self.app.save_later()
+    def on_volume(self, v):
+        self._touched = time.time()
+        try:
+            self.vol.set(int(v))
+            if self.vol.muted() and v > 0:
+                self.vol.set_muted(False)
+        except Exception:
+            pass
+        self.vol_val.configure(text=f"{int(v)}%", text_color=TEXT)
+
+    def on_mute(self):
+        try:
+            self.vol.set_muted(not self.vol.muted())
+        except Exception:
+            pass
+        self.sync()
+
+    def on_ear(self, label):
+        ear = self.EARS[label]
+        if self.soft_ears:
+            self.app.device_state(self.speaker.name)["ear"] = ear
+            self.app.engine.tune(self.speaker.id, ear=ear)
+            self.app.save()
+            return
+        try:
+            self.vol.set_ear(ear)
+        except Exception:
+            pass
 
     def on_delay(self, v):
+        v = int(v)
+        self.delay_val.configure(text=f"+{v} ms")
         self.app.device_state(self.speaker.name)["delay"] = v
-        self.app.engine.tune(self.speaker.id, delay=v)
+        self.app.engine.tune(self.speaker.id, v)
         self.app.save_later()
+
+
+class AppRow(ctk.CTkFrame):
+    """One app with sound: which device it plays on, and its own volume."""
+
+    def __init__(self, master, app, exe, info):
+        super().__init__(master, fg_color=CARD, corner_radius=16, border_width=1, border_color=BORDER)
+        self.app, self.exe, self.info = app, exe, info
+        self._touched = 0.0
+        rule = app.route_rule(exe)
+
+        img = app.app_icon(info["path"])
+        ib = ctk.CTkFrame(self, width=44, height=44, corner_radius=12, fg_color=ICON_BG)
+        ib.pack(side="left", padx=(16, 12), pady=14)
+        ib.pack_propagate(False)
+        ctk.CTkLabel(ib, text="", image=img or icon("app", TEXT, 20)).pack(expand=True)
+
+        txt = ctk.CTkFrame(self, fg_color="transparent")
+        txt.pack(side="left", fill="x", expand=True)
+        name = app.app_name(info["path"])
+        ctk.CTkLabel(txt, text=name if len(name) <= 28 else name[:27] + "…",
+                     font=("Segoe UI Semibold", 14), text_color=TEXT, anchor="w").pack(fill="x")
+        self.status = ctk.CTkLabel(txt, text="", font=("Segoe UI", 11), anchor="w")
+        self.status.pack(fill="x")
+
+        self.switch = ctk.CTkSwitch(self, text="", width=46, switch_width=44, switch_height=24,
+                                    progress_color=ACCENT, fg_color=TRACK, button_color="#ffffff",
+                                    button_hover_color="#f1f0ff", command=self.on_toggle)
+        self.switch.pack(side="right", padx=(10, 18))
+        if rule.get("on"):
+            self.switch.select()
+
+        names = [s.name for s in app.speakers] or ["No outputs"]
+        self.menu = ctk.CTkOptionMenu(self, values=names, width=240, height=34, corner_radius=10,
+                                      fg_color=ICON_BG, button_color=ICON_BG, button_hover_color=TRACK,
+                                      dropdown_fg_color=CARD, dropdown_hover_color=TRACK,
+                                      dropdown_text_color=TEXT, text_color=TEXT,
+                                      font=("Segoe UI", 12), dropdown_font=("Segoe UI", 12),
+                                      dynamic_resizing=False, command=self.on_device)
+        self.menu.set(rule.get("device") if rule.get("device") in names else app.current_device_name(info))
+        self.menu.pack(side="right", padx=8)
+
+        self.vol_val = ctk.CTkLabel(self, text="", width=42, font=("Segoe UI Semibold", 11), text_color=TEXT)
+        self.vol_val.pack(side="right")
+        self.slider = ctk.CTkSlider(self, from_=0, to=100, number_of_steps=100, width=130, height=16,
+                                    progress_color="#e9e7ff", fg_color=TRACK, button_color="#ffffff",
+                                    button_hover_color=ACCENT_HOVER, command=self.on_volume)
+        self.slider.pack(side="right", padx=(4, 6))
+        self.mute_btn = ctk.CTkButton(self, text="", image=icon("volume", MUTED, 14), width=26, height=24,
+                                      fg_color="transparent", hover_color=TRACK, command=self.on_mute)
+        self.mute_btn.pack(side="right")
+        self.update_info(info)
+
+    def update_info(self, info):
+        self.info = info
+        playing = info["playing"]
+        self.status.configure(text="●  Playing" if playing else "Running",
+                              text_color=GREEN if playing else MUTED)
+        try:
+            sv = info["volumes"][0]
+            v, muted = int(round(sv.GetMasterVolume() * 100)), bool(sv.GetMute())
+        except Exception:
+            return
+        if time.time() - self._touched > 1.5:
+            self.slider.set(v)
+        self.vol_val.configure(text="Muted" if muted else f"{v}%", text_color=MUTED if muted else TEXT)
+        self.mute_btn.configure(image=icon("mute" if muted else "volume", "#f87171" if muted else MUTED, 14))
+
+    def on_toggle(self):
+        if self.switch.get():
+            self.app.route_app(self.exe, self.menu.get())
+        else:
+            self.app.unroute_app(self.exe)
+
+    def on_device(self, name):
+        rule = self.app.route_rule(self.exe)
+        rule["device"] = name
+        if not self.switch.get():  # picking a device turns routing on
+            self.switch.select()
+        self.app.route_app(self.exe, name)
+
+    def on_volume(self, v):
+        self._touched = time.time()
+        for sv in self.info["volumes"]:
+            try:
+                sv.SetMasterVolume(v / 100.0, None)
+                if v > 0 and sv.GetMute():
+                    sv.SetMute(0, None)
+            except Exception:
+                pass
+        self.vol_val.configure(text=f"{int(v)}%", text_color=TEXT)
+
+    def on_mute(self):
+        try:
+            muted = not self.info["volumes"][0].GetMute()
+            for sv in self.info["volumes"]:
+                sv.SetMute(1 if muted else 0, None)
+        except Exception:
+            pass
+        self.update_info(self.info)
 
 
 class App(ctk.CTk):
@@ -437,17 +638,26 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.cfg = load_cfg()
+        self.cfg.setdefault("routes", {})
         self.engine = Engine()
+        self.router = winaudio.AppRouter()
         self.speakers, self.default_id = [], None
         self._dev_sig = None
         self._save_job = None
         self.cards = []
+        self.app_rows = {}
+        self._vol_cache, self._icon_cache, self._name_cache = {}, {}, {}
+        self._routed = {}  # pid -> device id we last sent it to
+        self._rows_stale = True
+        self._ticks = 0
+        self.page = "home"
 
         self._build_sidebar()
         self.pages = {}
         self.content = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
         self._build_home()
+        self._build_routing()
         self._build_settings()
         self.show("home")
 
@@ -456,6 +666,7 @@ class App(ctk.CTk):
             self.start_sharing()
         self.hero.draw()
         self._tick()
+        self._sync_tick()
         threading.Thread(target=self._watch_devices, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -473,7 +684,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(logo, text=APP_NAME, font=("Segoe UI Semibold", 18),
                      text_color=TEXT).pack(side="left", padx=10)
         self.nav = {}
-        for key, label in [("home", "Home"), ("settings", "Settings")]:
+        for key, label in [("home", "Home"), ("routing", "App Routing"), ("settings", "Settings")]:
             b = ctk.CTkButton(sb, text=f"  {label}", image=icon(key, MUTED, 16), compound="left",
                               anchor="w", height=42, corner_radius=12,
                               font=("Segoe UI Semibold", 13), fg_color="transparent",
@@ -513,6 +724,31 @@ class App(ctk.CTk):
         self.grid_frame.pack(fill="both", expand=True, padx=22, pady=(0, 24))
         self.grid_frame.bind("<Configure>", lambda e: self._regrid())
         self._cols = 0
+
+    def _build_routing(self):
+        page = ctk.CTkScrollableFrame(self.content, fg_color=BG, corner_radius=0,
+                                      scrollbar_button_color=BORDER)
+        self.pages["routing"] = page
+        head = ctk.CTkFrame(page, fg_color="transparent")
+        head.pack(fill="x", padx=30, pady=(30, 4))
+        ctk.CTkLabel(head, text="App Routing", font=("Segoe UI Semibold", 26),
+                     text_color=TEXT).pack(side="left")
+        ctk.CTkButton(head, text=" Refresh", image=icon("refresh", TEXT, 14), compound="left",
+                      height=36, corner_radius=18, font=("Segoe UI Semibold", 12), fg_color=CARD,
+                      hover_color=CARD_HOVER, border_width=1, border_color=BORDER, text_color=TEXT,
+                      command=lambda: self.refresh_apps(force=True)).pack(side="right")
+        ctk.CTkLabel(page, anchor="w", justify="left", font=("Segoe UI", 12), text_color=MUTED,
+                     text="Send an app to its own headphones, for example Spotify to one pair and a "
+                          "game to the other. The slider changes only that app's volume.").pack(
+            fill="x", padx=30, pady=(0, 16))
+        self.routing_note = ctk.CTkLabel(page, text="", font=("Segoe UI", 12), text_color=MUTED,
+                                         anchor="w", justify="left", wraplength=760)
+        self.app_list = ctk.CTkFrame(page, fg_color="transparent")
+        self.app_list.pack(fill="both", expand=True, padx=26, pady=(0, 24))
+        if not self.router.available:
+            self.routing_note.configure(text="This version of Windows does not allow per-app output "
+                                             "devices, so only app volume can be changed here.")
+            self.routing_note.pack(fill="x", padx=30, before=self.app_list)
 
     def _build_settings(self):
         page = ctk.CTkScrollableFrame(self.content, fg_color=BG, corner_radius=0)
@@ -583,6 +819,9 @@ class App(ctk.CTk):
         self.pages[key].pack(fill="both", expand=True)
         self.nav[key].configure(fg_color=ACCENT, text_color="#ffffff", hover_color=ACCENT_HOVER,
                                 image=icon(key, "#ffffff", 16))
+        self.page = key
+        if key == "routing":
+            self.refresh_apps(force=True)
 
     def _regrid(self, force=False):
         w = self.grid_frame.winfo_width()
@@ -599,9 +838,110 @@ class App(ctk.CTk):
     def device_state(self, name):
         d = self.cfg["devices"].setdefault(name, {})
         d.setdefault("enabled", kind_of(name) == "headphones")
-        d.setdefault("level", 100)
         d.setdefault("delay", 0)
+        d.setdefault("ear", "Both")
+        d.pop("level", None)  # 1.1 kept its own level; 1.2 uses the real Windows volume
         return d
+
+    def device_volume(self, dev_id):
+        if dev_id not in self._vol_cache:
+            try:
+                self._vol_cache[dev_id] = winaudio.DeviceVolume(dev_id)
+            except Exception:
+                self._vol_cache[dev_id] = None
+        return self._vol_cache[dev_id]
+
+    # -- app routing --
+    def route_rule(self, exe):
+        return self.cfg["routes"].setdefault(exe, {"on": False, "device": None})
+
+    def app_icon(self, path):
+        if path not in self._icon_cache:
+            try:
+                img = winaudio.app_icon_image(path, 32)
+                self._icon_cache[path] = ctk.CTkImage(img, size=(26, 26)) if img else None
+            except Exception:
+                self._icon_cache[path] = None
+        return self._icon_cache[path]
+
+    def app_name(self, path):
+        if path not in self._name_cache:
+            self._name_cache[path] = winaudio.app_display_name(path)
+        return self._name_cache[path]
+
+    def speaker_by_name(self, name):
+        return next((s for s in self.speakers if s.name == name), None)
+
+    def current_device_name(self, info):
+        dev_id = self.router.get_device(next(iter(info["pids"]))) if info["pids"] else None
+        dev_id = dev_id or self.default_id
+        s = next((s for s in self.speakers if s.id == dev_id), None)
+        return s.name if s else (self.speakers[0].name if self.speakers else "")
+
+    def route_app(self, exe, device_name):
+        rule = self.route_rule(exe)
+        rule.update(on=True, device=device_name)
+        self.save()
+        for pid in self.app_rows[exe].info["pids"] if exe in self.app_rows else ():
+            self._routed.pop(pid, None)
+        self.refresh_apps()
+
+    def unroute_app(self, exe):
+        self.route_rule(exe)["on"] = False
+        self.save()
+        row = self.app_rows.get(exe)
+        for pid in row.info["pids"] if row else ():
+            self.router.set_device(pid, None)
+            self._routed.pop(pid, None)
+
+    def _apply_routes(self, sessions):
+        for exe, info in sessions.items():
+            rule = self.cfg["routes"].get(exe)
+            if not rule or not rule.get("on"):
+                continue
+            dev = self.speaker_by_name(rule.get("device"))
+            if not dev:
+                continue  # its headphones are not connected right now
+            for pid in info["pids"]:
+                if self._routed.get(pid) != dev.id and self.router.set_device(pid, dev.id):
+                    self._routed[pid] = dev.id
+
+    def refresh_apps(self, force=False):
+        try:
+            sessions = winaudio.list_app_sessions([s.id for s in self.speakers], skip_pids={os.getpid()})
+        except Exception:
+            sessions = {}
+        self._apply_routes(sessions)
+        if self.page != "routing" and not force:
+            return
+        order = sorted(sessions, key=lambda e: (not sessions[e]["playing"], self.app_name(sessions[e]["path"]).lower()))
+        if force or self._rows_stale or order != list(self.app_rows):
+            for row in self.app_rows.values():
+                row.destroy()
+            self.app_rows = {}
+            for exe in order:
+                row = AppRow(self.app_list, self, exe, sessions[exe])
+                row.pack(fill="x", pady=5)
+                self.app_rows[exe] = row
+            self._rows_stale = False
+        else:
+            for exe, row in self.app_rows.items():
+                row.update_info(sessions[exe])
+        if not sessions and self.router.available:
+            self.routing_note.configure(text="No apps are playing sound right now. Start music in Spotify, "
+                                             "a video in Chrome, or any app, and it appears here.")
+            self.routing_note.pack(fill="x", padx=30, before=self.app_list)
+        elif self.router.available:
+            self.routing_note.pack_forget()
+
+    def _sync_tick(self):
+        """Every second: mirror real volumes; every 3 s (or live on App Routing) refresh apps."""
+        self._ticks += 1
+        for card in self.cards:
+            card.sync()
+        if self.page == "routing" or self._ticks % 3 == 0:
+            self.refresh_apps()
+        self.after(1000, self._sync_tick)
 
     def _scan(self):
         speakers = sc.all_speakers()
@@ -630,6 +970,8 @@ class App(ctk.CTk):
         self._dev_sig, self.speakers, self.default_id = sig, speakers, default_id
         if not initial and old_default != default_id:
             self.engine.restart_capture()
+        self._vol_cache = {}  # device objects go stale when devices change
+        self._rows_stale = True  # app rows list the devices in their menus
         speakers = sorted(speakers, key=lambda s: (s.id != default_id, kind_of(s.name) != "headphones", s.name))
         for c in self.cards:
             c.destroy()
@@ -646,7 +988,7 @@ class App(ctk.CTk):
         self.engine.source_id = self.default_id
         for s in self.speakers:
             st = self.device_state(s.name)
-            self.engine.set_output(s, st["enabled"], st["level"], st["delay"])
+            self.engine.set_output(s, st["enabled"], st["delay"], st["ear"])
 
     # -- actions --
     def start_sharing(self):

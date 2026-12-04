@@ -1,7 +1,7 @@
 ; SoundShare installer (Inno Setup 6). Built by build.ps1:
-;   ISCC.exe /DAppVersion=1.1.0 /DSourceDir=<dist\SoundShare> /DOutDir=<dist> installer.iss
+;   ISCC.exe /DAppVersion=1.2.0 /DSourceDir=<dist\SoundShare> /DOutDir=<dist> installer.iss
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.2.0"
 #endif
 #define AppName "SoundShare"
 #define AppPublisher "GT Gowtham"
