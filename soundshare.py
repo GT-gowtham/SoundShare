@@ -27,7 +27,7 @@ import winaudio  # noqa: E402
 warnings.filterwarnings("ignore")
 
 APP_NAME = "SoundShare"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 PUBLISHER = "GT Gowtham"
 HOMEPAGE = "https://github.com/GT-gowtham/SoundShare"
 # Running from the Microsoft Store (MSIX) package?
@@ -263,6 +263,16 @@ def kind_of(name):
     return "speaker"
 
 
+def short_name(name):
+    """'Headphones (2- GT's Earbuds)' -> "GT's Earbuds": the card's icon already says headphones."""
+    if kind_of(name) == "headphones" and name.endswith(")") and " (" in name:
+        inner = name[name.index(" (") + 2:-1]
+        if len(inner) > 3 and inner[0].isdigit() and inner[1:3] == "- ":
+            inner = inner[3:]
+        return inner or name
+    return name
+
+
 # ---- UI ------------------------------------------------------------------
 class Hero(ctk.CTkFrame):
     def __init__(self, master, app):
@@ -363,9 +373,9 @@ class DeviceCard(ctk.CTkFrame):
         ctk.CTkFrame(top, width=10, height=10, corner_radius=5, fg_color=GREEN,
                      border_width=2, border_color=CARD).place(x=38, y=-1)
 
-        info = ctk.CTkFrame(top, fg_color="transparent")
-        info.pack(side="left", padx=12, fill="x", expand=True)
-        name = speaker.name if len(speaker.name) <= 30 else speaker.name[:29] + "…"
+        info = ctk.CTkFrame(top, fg_color="transparent")  # packed last so a long name can't hide the switch
+        name = short_name(speaker.name)
+        name = name if len(name) <= 30 else name[:29] + "…"
         ctk.CTkLabel(info, text=name, font=("Segoe UI Semibold", 14), text_color=TEXT,
                      anchor="w").pack(fill="x")
         ctk.CTkLabel(info, text="Windows output · plays directly" if is_source else "Connected",
@@ -382,6 +392,7 @@ class DeviceCard(ctk.CTkFrame):
             self.switch.pack(side="right")
             if st["enabled"]:
                 self.switch.select()
+        info.pack(side="left", padx=12, fill="x", expand=True)
 
         # Copies get ears in SoundShare's own mix. The Windows output can only use the
         # Windows balance, which Bluetooth buds with hardware volume don't support.
@@ -394,7 +405,7 @@ class DeviceCard(ctk.CTkFrame):
             if self.soft_ears:
                 self.ear_btn.set({v_: k for k, v_ in self.EARS.items()}.get(st["ear"], "Both"))
         elif is_source:
-            ctk.CTkLabel(self, text="Left / Right ears: available on the buds SoundShare shares to",
+            ctk.CTkLabel(self, text="Left / Right ears work on the shared buds", wraplength=300, justify="left",
                          font=("Segoe UI", 10), text_color=MUTED, anchor="w").pack(fill="x", padx=20,
                                                                                   pady=(10, 0))
         if not is_source:

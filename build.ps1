@@ -3,7 +3,7 @@
 #   dist\SoundShare-Setup-<ver>.exe     one-file installer with uninstaller (Inno Setup)
 #   dist\SoundShare-<ver>.msix          Microsoft Store package (upload to Partner Center)
 # Usage:  .\build.ps1            (first run: creates .venv and installs requirements)
-param([string]$Version = "1.2.0")
+param([string]$Version = "1.2.1")
 # Native tools write progress to stderr; failures are caught via $LASTEXITCODE below.
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
